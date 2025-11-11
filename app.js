@@ -12,20 +12,36 @@ const app = express();
 app.use(express.json());
 app.use(express.static("public"));
 
-console.log("Private key length:", process.env.FIREBASE_PRIVATE_KEY.length);
+// Firebase Setup - only initialize if credentials are provided
+let db;
+let messagesRef;
 
-// Firebase Setup
-admin.initializeApp({
-  credential: admin.credential.cert({
-    projectId: process.env.FIREBASE_PROJECT_ID,
-    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-    privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
-  }),
-  databaseURL: process.env.FIREBASE_DATABASE_URL,
-});
+try {
+  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && 
+      process.env.FIREBASE_PRIVATE_KEY && process.env.FIREBASE_DATABASE_URL) {
+    
+    console.log("Initializing Firebase...");
+    
+    admin.initializeApp({
+      credential: admin.credential.cert({
+        projectId: process.env.FIREBASE_PROJECT_ID,
+        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+        privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+      }),
+      databaseURL: process.env.FIREBASE_DATABASE_URL,
+    });
+    
+    db = admin.database();
+    messagesRef = db.ref("messages");
+    console.log("Firebase initialized successfully.");
+  } else {
+    console.log("Firebase credentials not provided. Skipping Firebase initialization.");
+  }
+} catch (error) {
+  console.error("Failed to initialize Firebase:", error.message);
+  console.log("Continuing without Firebase integration.");
+}
 
-const db = admin.database();
-const messagesRef = db.ref("messages");
 function findAnswer(userQuestion) {
   const q = userQuestion.toLowerCase().trim();
 
@@ -75,31 +91,44 @@ app.post("/api/message", async (req, res) => {
     const { message } = req.body;
     console.log("User Question:", message);
 
-    await messagesRef.push({ sender: "user", text: message });
+    // Only save to Firebase if it's initialized
+    if (messagesRef) {
+      await messagesRef.push({ sender: "user", text: message });
+    }
 
     let aiMessage = findAnswer(message);
 
     if (!aiMessage) {
-      const response = await axios.post(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-        { contents: [{ role: "user", parts: [{ text: message }] }] },
-        {
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": process.env.GEMINI_API_KEY,
-          },
-        }
-      );
+      // Only use Gemini if API key is provided
+      if (process.env.GEMINI_API_KEY) {
+        const response = await axios.post(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+          { contents: [{ role: "user", parts: [{ text: message }] }] },
+          {
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": process.env.GEMINI_API_KEY,
+            },
+          }
+        );
 
-      console.log("Gemini Raw Response:", response.data);
+        console.log("Gemini Raw Response:", response.data);
 
-      aiMessage =
-        response.data?.candidates?.[0]?.content?.parts?.[0]?.text ||
-        "Sorry, I couldn't generate a response.";
+        aiMessage =
+          response.data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+          "Sorry, I couldn't generate a response.";
+      } else {
+        // Fallback message if neither local data nor Gemini is available
+        aiMessage = "I'm sorry, I don't have enough information to answer that question right now. Please try asking something else.";
+      }
     }
 
     aiMessage = formatAIResponse(aiMessage);
-    await messagesRef.push({ sender: "ai", text: aiMessage });
+    
+    // Only save to Firebase if it's initialized
+    if (messagesRef) {
+      await messagesRef.push({ sender: "ai", text: aiMessage });
+    }
 
     res.json({ aiMessage });
   } catch (error) {
